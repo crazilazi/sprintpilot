@@ -1,0 +1,26 @@
+{
+  "name": "sprintpilot",
+  "productName": "SprintPilot",
+  "version": "1.0.0",
+  "description": "A sprint cockpit for Azure DevOps: board, bulk moves, pull requests, time logging and sprint health alerts.",
+  "main": "src/main/main.js",
+  "author": "SprintPilot",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "web": "node src/web/server.js",
+    "test": "node --test",
+    "dist": "node scripts/package.mjs",
+    "dist:win": "node scripts/package.mjs win32",
+    "dist:mac": "node scripts/package.mjs darwin",
+    "dist:linux": "node scripts/package.mjs linux"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "@electron/packager": "^20.3.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
