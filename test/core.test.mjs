@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/renderer/core/store.js';
-import { parseDuration, workDays, fmtHours } from '../src/renderer/core/util.js';
+import { parseDuration, workDays, fmtHours, csvCell, toCsv } from '../src/renderer/core/util.js';
+import { AdoClient } from '../src/renderer/core/ado.js';
 import { parseUpdates, parseTimeLogComment, timeLogComment } from '../src/renderer/core/history.js';
 import { buildMeta, normalizeItem, parsePrLink, identity } from '../src/renderer/core/model.js';
 
@@ -327,4 +328,57 @@ test('"All" loads every pull request in the project, in batches, with no sprint 
   assert.equal(store.dataVersion, before);
   await store.loadAllPrs({ reload: true });
   assert.equal(store.allTimePrs().length, everything);
+});
+
+test('CSV export keeps spreadsheet formulas from running', () => {
+  // A work item title is typed by anyone in the project; Excel would run it as a formula.
+  for (const evil of ['=HYPERLINK("http://x","y")', '+1+1', '-2+3', '@SUM(A1)', '\t=1', '\r=1', '＝1+1', '＋1', '－1', '＠A1']) {
+    const cell = csvCell(evil);
+    assert.ok(cell.startsWith('"\t'), `${JSON.stringify(evil)} -> ${JSON.stringify(cell)}`);
+  }
+  // Numbers stay numbers, including the negative hours an undo writes.
+  assert.equal(csvCell(-1.5), '-1.5');
+  assert.equal(csvCell(4101), '4101');
+  assert.equal(csvCell('2026-12-10'), '2026-12-10');
+  assert.equal(csvCell('a "b", c'), '"a ""b"", c"');
+  assert.equal(csvCell('line\rbreak'), '"line\rbreak"');
+  assert.equal(toCsv([['=1', 2]]), '"\t=1",2');
+});
+
+test('a move does not overwrite a change someone else just made', async () => {
+  const { store } = await demoStore();
+  const next = store.state.iterations.find((i) => i.name === 'Sprint 25');
+  const [a, b] = store.view().items.filter((i) => i.type === 'Bug' || (i.isTask && i.category === 'Proposed')).slice(0, 2);
+  // Someone else edits both items in Azure DevOps; this app has not refreshed yet.
+  await store.client.updateWorkItem(a.id, { 'System.Title': `${a.title} (edited)` });
+  await store.client.updateWorkItem(b.id, { 'System.IterationPath': store.state.meta.backlogPath });
+  assert.equal(store.state.items.get(a.id).title, a.title, 'the app still shows the old values');
+
+  const res = await store.moveToSprint([a.id, b.id], next.path);
+  // a: the other person changed a different field, so the move goes ahead and keeps their title
+  assert.equal(store.demo.db.items.get(a.id).fields['System.IterationPath'], next.path);
+  assert.equal(store.demo.db.items.get(a.id).fields['System.Title'], `${a.title} (edited)`);
+  // b: the other person moved it already; theirs stays and the app shows it
+  assert.equal(res.failed, 1);
+  assert.equal(store.demo.db.items.get(b.id).fields['System.IterationPath'], store.state.meta.backlogPath);
+  assert.equal(store.state.items.get(b.id).iterationPath, store.state.meta.backlogPath, 'reloaded from Azure DevOps');
+  assert.match(store.state.toasts.at(-1).text, /changed by someone else/);
+});
+
+test('a history too long to read in full is flagged, not silently cut', async () => {
+  const pages = [];
+  const client = new AdoClient({
+    orgUrl: 'https://dev.azure.com/x',
+    project: 'p',
+    transport: async ({ url }) => {
+      pages.push(url);
+      const skip = Number(new URL(url).searchParams.get('$skip'));
+      return { status: 200, body: JSON.stringify({ value: Array.from({ length: 200 }, (_, i) => ({ id: skip + i + 1 })) }) };
+    },
+  });
+  const r = await client.updates(7);
+  assert.equal(r.complete, false);
+  assert.equal(r.updates.length, 2000);
+  const short = new AdoClient({ orgUrl: 'https://dev.azure.com/x', project: 'p', transport: async () => ({ status: 200, body: JSON.stringify({ value: [{ id: 1 }] }) }) });
+  assert.deepEqual(await short.updates(7), { updates: [{ id: 1 }], complete: true });
 });

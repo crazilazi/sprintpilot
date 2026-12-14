@@ -216,9 +216,29 @@ export function listNames(names, max = 3) {
   return `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 }
 
+// Characters that make a spreadsheet read a cell as a formula, including the
+// full-width forms Excel also accepts.
+const FORMULA_START = /^[=+\-@\t\r＝＋－＠]/;
+
+/**
+ * One CSV cell. Numbers are written as numbers; text is quoted when needed.
+ * @param {unknown} v the cell value
+ * @returns {string} the encoded cell
+ */
 export function csvCell(v) {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+  let s = String(v ?? '');
+  // SECURITY: titles and notes are typed by anyone in the project. A cell that
+  // starts like a formula (=HYPERLINK(...)) would run when the export is opened
+  // in Excel. A leading tab inside a quoted cell keeps it as text; OWASP gives
+  // this as the form that survives Excel saving and reopening the file.
+  if (FORMULA_START.test(s)) s = `\t${s}`;
+  return /[",\r\n\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+/**
+ * Rows to CSV text with Windows line endings.
+ * @param {unknown[][]} rows
+ * @returns {string}
+ */
 export const toCsv = (rows) => rows.map((r) => r.map(csvCell).join(',')).join('\r\n');

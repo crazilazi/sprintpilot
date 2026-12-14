@@ -177,3 +177,128 @@ test('web server serves the app and answers only its own page', async (t) => {
   assert.ok(!fs.readFileSync(path.join(dir, 'settings.json'), 'utf8').includes('env-token'));
   assert.equal((await call('appInfo')).json().value.mode, 'web');
 });
+
+/** A fetch that records calls and answers from a list, so no network is needed. */
+function scriptedFetch(answers) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url, auth: init.headers.Authorization });
+    const a = answers.shift() || { status: 200 };
+    return new Response(a.body ?? '{}', { status: a.status, headers: a.headers || {} });
+  };
+  return { fn, calls };
+}
+
+test('a saved token only goes to the organization it was saved for', async () => {
+  const f = scriptedFetch([]);
+  const b = createBackend({ dataDir: tmp('bind'), fetchImpl: f.fn, secret: null });
+  await b.api.saveSettings({ orgUrl: 'https://dev.azure.com/contoso', auth: 'pat' });
+  await b.api.setPat('tok-a');
+  assert.equal((await b.api.adoRequest({ url: 'https://dev.azure.com/contoso/_apis/projects' })).status, 200);
+
+  // A different (or mistyped) organization URL does not get the token.
+  for (const other of ['https://dev.azure.com/contoso-evil', 'https://dev.azure.co/contoso', 'https://devazure.example/contoso']) {
+    await b.api.saveSettings({ orgUrl: other, auth: 'pat' });
+    assert.equal((await b.api.getSettings()).hasPat, false, other);
+    const r = await b.api.adoRequest({ url: `${other}/_apis/projects` });
+    assert.equal(r.status, 0);
+    assert.match(r.body, /saved for another organization/);
+  }
+  assert.equal(f.calls.length, 1);
+
+  // Back to the right one: the token works again; letter case and a trailing slash do not matter.
+  await b.api.saveSettings({ orgUrl: 'https://DEV.azure.com/Contoso/', auth: 'pat' });
+  assert.equal((await b.api.getSettings()).hasPat, true);
+  assert.equal((await b.api.adoRequest({ url: 'https://dev.azure.com/contoso/_apis/projects' })).status, 200);
+
+  // A token saved by an older version (no organization recorded) is bound to the organization saved with it.
+  const dir = tmp('legacy');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ orgUrl: 'https://dev.azure.com/contoso', auth: 'pat', patEnc: 'enc(dG9r)' }));
+  const enc = { encrypt: async (t) => `enc(${Buffer.from(t).toString('base64')})`, decrypt: async (x) => ({ text: Buffer.from(x.slice(4, -1), 'base64').toString(), stale: false }) };
+  const legacy = createBackend({ dataDir: dir, fetchImpl: f.fn, secret: enc });
+  await legacy.api.saveSettings({ orgUrl: 'https://dev.azure.com/other', auth: 'pat' });
+  assert.match((await legacy.api.adoRequest({ url: 'https://dev.azure.com/other/_apis/projects' })).body, /saved for another organization/);
+});
+
+test('a token is not sent in clear text over http', async () => {
+  const f = scriptedFetch([]);
+  const b = createBackend({ dataDir: tmp('http'), fetchImpl: f.fn, secret: null });
+  await b.api.saveSettings({ orgUrl: 'http://tfs.contoso.local/tfs/DefaultCollection', auth: 'pat' });
+  await b.api.setPat('tok-h');
+  const r = await b.api.adoRequest({ url: 'http://tfs.contoso.local/tfs/DefaultCollection/_apis/projects' });
+  assert.equal(r.status, 0);
+  assert.match(r.body, /https/);
+  assert.equal(f.calls.length, 0);
+
+  // The person can accept the risk explicitly, for example on an isolated network.
+  process.env.SPRINTPILOT_ALLOW_HTTP = '1';
+  try {
+    assert.equal((await b.api.adoRequest({ url: 'http://tfs.contoso.local/tfs/DefaultCollection/_apis/projects' })).status, 200);
+  } finally {
+    delete process.env.SPRINTPILOT_ALLOW_HTTP;
+  }
+});
+
+test('an Azure CLI token only goes to Azure DevOps Services', async () => {
+  const f = scriptedFetch([]);
+  const execImpl = (cmd, opts, cb) => cb(null, JSON.stringify({ accessToken: 'cli-tok', expires_on: Math.floor(Date.now() / 1000) + 3600 }), '');
+  const b = createBackend({ dataDir: tmp('cli'), fetchImpl: f.fn, secret: null, execImpl });
+  for (const org of ['https://dev.azure.com/contoso', 'https://contoso.visualstudio.com']) {
+    await b.api.saveSettings({ orgUrl: org, auth: 'azcli' });
+    assert.equal((await b.api.adoRequest({ url: `${org}/_apis/projects` })).status, 200, org);
+    assert.equal(f.calls.at(-1).auth, 'Bearer cli-tok');
+  }
+  const sent = f.calls.length;
+  for (const org of ['https://tfs.contoso.com/tfs/DefaultCollection', 'https://dev.azure.com.evil.example/x', 'https://evilvisualstudio.com/x']) {
+    await b.api.saveSettings({ orgUrl: org, auth: 'azcli' });
+    const r = await b.api.adoRequest({ url: `${org}/_apis/projects` });
+    assert.equal(r.status, 0, org);
+    assert.match(r.body, /Azure DevOps Services/);
+  }
+  assert.equal(f.calls.length, sent);
+
+  // az missing or not signed in: a clear message, no token
+  const failing = createBackend({ dataDir: tmp('cli2'), fetchImpl: f.fn, execImpl: (c, o, cb) => cb(new Error('spawn az ENOENT'), '', '') });
+  assert.deepEqual(await failing.api.checkAzCli(), { ok: false, message: 'Could not get a token from the Azure CLI. The Azure CLI (az) is not installed or not on PATH.' });
+});
+
+test('the backend honours Retry-After and retries a throttled request once', async () => {
+  // A fake clock that the fake sleep moves forward, so waits add up as they would for real.
+  let t = 1_000_000;
+  const waits = [];
+  const f = scriptedFetch([
+    { status: 429, headers: { 'Retry-After': '3' }, body: '{"message":"TF400733: throttled"}' },
+    { status: 200, headers: { 'Retry-After': '2' } },
+    { status: 200 },
+    { status: 429, headers: { 'Retry-After': '1' } },
+    { status: 429, headers: { 'Retry-After': '1' } },
+  ]);
+  const b = createBackend({ dataDir: tmp('throttle'), fetchImpl: f.fn, secret: null, clock: () => t, sleep: async (ms) => { waits.push(ms); t += ms; } });
+  await b.api.saveSettings({ orgUrl: 'https://dev.azure.com/contoso', auth: 'pat' });
+  await b.api.setPat('tok');
+  const url = 'https://dev.azure.com/contoso/_apis/projects';
+  assert.equal((await b.api.adoRequest({ url })).status, 200, 'retried after the wait');
+  assert.equal(waits.length, 1);
+  assert.equal(waits[0], 3000);
+  // A Retry-After on a successful answer delays the next request.
+  assert.equal((await b.api.adoRequest({ url })).status, 200);
+  assert.equal(waits.length, 2);
+  assert.equal(waits[1], 2000);
+  // Throttled twice in a row: give up and report it.
+  assert.equal((await b.api.adoRequest({ url })).status, 429);
+  assert.equal(f.calls.length, 5);
+});
+
+test('desktop guards: only the app window is trusted, only app files are served', () => {
+  const { isAppUrl, appFilePath } = require('../src/main/guards.js');
+  assert.equal(isAppUrl('app://sprintpilot/index.html'), true);
+  assert.equal(isAppUrl('app://sprintpilot'), true);
+  for (const u of ['app://sprintpilot.evil/index.html', 'app://sprintpilotx/', 'https://evil.example/', 'file:///C:/x', '', undefined]) assert.equal(isAppUrl(u), false, String(u));
+  const dir = path.join(root, 'src', 'renderer');
+  assert.equal(appFilePath(dir, 'app://sprintpilot/'), path.join(dir, 'index.html'));
+  assert.equal(appFilePath(dir, 'app://sprintpilot/core/store.js'), path.join(dir, 'core', 'store.js'));
+  // The URL parser already resolves ".." and "%2e%2e" segments, so these stay inside the folder.
+  assert.equal(appFilePath(dir, 'app://sprintpilot/../main/main.js'), path.join(dir, 'main', 'main.js'));
+  assert.equal(appFilePath(dir, 'app://sprintpilot/%2e%2e/%2e%2e/package.json'), path.join(dir, 'package.json'));
+  for (const u of ['app://sprintpilot/..%2fmain%2fmain.js', 'app://sprintpilot/..%5cmain%5cmain.js', 'app://sprintpilot/%E0%A4%A']) assert.equal(appFilePath(dir, u), null, u);
+});

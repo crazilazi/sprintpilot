@@ -194,15 +194,23 @@ export class AdoClient {
     return this.send('PATCH', this.url('project', `/_apis/wit/workitems/${id}`, { $expand: 'Relations' }), ops, 'application/json-patch+json');
   }
 
-  async updates(id) {
+  /**
+   * A work item's update history, oldest first, read 200 at a time up to `cap`.
+   * @param {number} id work item id
+   * @param {number} [cap=2000] most updates to read; bounds the requests per item
+   * @returns {Promise<{updates: object[], complete: boolean}>} complete is false when
+   *   the item has more updates than `cap`, so the newest ones were not read
+   */
+  async updates(id, cap = 2000) {
+    const PAGE = 200;
     const out = [];
-    for (let skip = 0; skip < 2000; skip += 200) {
-      const d = await this.get('project', `/_apis/wit/workItems/${id}/updates`, { $top: 200, $skip: skip });
+    for (let skip = 0; skip < cap; skip += PAGE) {
+      const d = await this.get('project', `/_apis/wit/workItems/${id}/updates`, { $top: PAGE, $skip: skip });
       const page = d?.value || [];
       out.push(...page);
-      if (page.length < 200) break;
+      if (page.length < PAGE) return { updates: out, complete: true };
     }
-    return out;
+    return { updates: out, complete: false };
   }
 
   // ---- pull requests -------------------------------------------------------------

@@ -72,7 +72,9 @@ copy that was downloaded; a copy built on the same computer is not checked.
      organization. Microsoft is retiring tokens scoped to "All accessible
      organizations".
    - **Azure CLI sign-in**: run `az login` once; the app asks the CLI for a
-     short-lived Microsoft Entra token and stores nothing.
+     short-lived Microsoft Entra token and stores nothing. This works with
+     Azure DevOps Services only (`https://dev.azure.com/...` or
+     `https://<org>.visualstudio.com`); for Azure DevOps Server use a token.
 3. Choose the project and team. The team decides which sprints, area paths
    and capacity are used, exactly as in Azure DevOps.
 
@@ -91,7 +93,18 @@ Where the token lives:
 
 In both modes the token stays out of the screens: every request to Azure
 DevOps is made by `src/main/backend.js`, which only calls the organization
-URL you entered and only with GET, POST and PATCH.
+URL you entered and only with GET, POST and PATCH. More rules on where a
+token may go:
+
+- A saved token belongs to the organization URL it was entered with. If you
+  change the URL, the token is not sent to the new one; Settings asks for a
+  token for that organization.
+- No token is sent over plain `http://`, where anyone on the network path
+  could read it. Use the server's `https://` address. If a server has no
+  https and the network is trusted, start SprintPilot with
+  `SPRINTPILOT_ALLOW_HTTP=1` to accept that risk.
+- When Azure DevOps asks the app to slow down (a `Retry-After` header), the
+  app waits as asked, up to a minute, and retries a refused request once.
 
 On a company network, the desktop app uses the system proxy and
 certificates automatically. The browser mode's server does the same where
@@ -116,6 +129,9 @@ extra server or extension:
   reduction as time spent. It is an estimate, so it is off by default.
 - Undo on a time log writes a matching negative entry; history is never
   rewritten.
+- An item's history is read up to its first 2,000 changes. Recent time on an
+  item with a longer history is missing from the timesheet, and the Time
+  view names those items.
 
 Burndown and "added after the sprint started" are also derived from item
 history, so they need no Analytics or reporting setup.
@@ -174,6 +190,7 @@ The screens use Preact and htm from a single vendored file
 src/main/backend.js     settings, token and every call to Azure DevOps (shared by both modes)
 src/main/main.js        desktop app: window, menus, notifications
 src/main/preload.js     the narrow bridge exposed to the screens in the desktop app
+src/main/guards.js      which page may use that bridge, which files app:// may serve
 src/web/server.js       browser mode: local server on 127.0.0.1
 src/web/secret.js       token encryption for browser mode on Windows
 src/renderer/core/      ado.js (REST client), store.js (state and actions),

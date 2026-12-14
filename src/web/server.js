@@ -117,7 +117,7 @@ function sameToken(a, b) {
 function start() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help || !Number.isInteger(args.port) || args.port < 1 || args.port > 65535) {
-    console.log('Usage: node src/web/server.js [--port 4173] [--no-open]\n\n  --port N    port to listen on (default 4173, or SPRINTPILOT_PORT)\n  --no-open   do not open the browser\n\nSet SPRINTPILOT_PAT to supply the access token from the environment instead of saving it.');
+    console.log('Usage: node src/web/server.js [--port 4173] [--no-open]\n\n  --port N    port to listen on (default 4173, or SPRINTPILOT_PORT)\n  --no-open   do not open the browser\n\nSet SPRINTPILOT_PAT to supply the access token from the environment instead of saving it.\nSet SPRINTPILOT_ALLOW_HTTP=1 only to send the token to an http:// server on a trusted network.');
     process.exit(args.help ? 0 : 1);
   }
   if (typeof fetch !== 'function') {
