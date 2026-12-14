@@ -23,8 +23,24 @@ export const DEFAULT_SETTINGS = {
   thresholds: { ...DEFAULT_THRESHOLDS },
   mutedAlerts: [],
   timer: null,
-  ui: { view: 'overview', swimlane: 'parent', includeChildren: true, reduceRemaining: true, lastSprintId: null, showPastSprint: true, prScope: 'sprint' },
+  ui: { view: 'overview', swimlane: 'parent', includeChildren: true, reduceRemaining: true, lastSprintId: null, showPastSprint: true, prScope: 'sprint', prFrom: null, prTo: null },
 };
+
+/** Pull requests between two dates: nothing chosen or loaded yet. */
+const NO_RANGE = { from: null, to: null, loading: false, complete: false, error: null };
+
+/**
+ * Why a date range cannot be used, or null when it can.
+ * @param {string} from first day, YYYY-MM-DD
+ * @param {string} to last day, YYYY-MM-DD
+ * @returns {string|null}
+ */
+export function prRangeError(from, to) {
+  const valid = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && localDay(parseYmd(d)) === d; // rejects 2026-13-01, 2026-02-30
+  if (!valid(from) || !valid(to)) return 'Choose a valid start and end date.';
+  if (from > to) return 'The start date must be on or before the end date.';
+  return null;
+}
 
 function mergeSettings(base, patch) {
   const out = { ...base, ...patch };
@@ -73,7 +89,7 @@ export class Store {
       histories: new Map(),
       prs: new Map(),
       // Progress of loading every pull request in the project (the "All" option).
-      prHistory: { loading: false, complete: false, skip: 0, error: null },
+      prHistory: { loading: false, complete: false, skip: 0, error: null }, prRange: { ...NO_RANGE },
       capacities: {},
       teamDaysOff: {},
       loading: { sprint: false, history: false, prs: false, planning: false },
@@ -203,7 +219,7 @@ export class Store {
     this.stopAutoRefresh();
     this.demo = null;
     await this.saveSettings({ mode: null });
-    this.set({ phase: 'welcome', meta: null, items: new Map(), histories: new Map(), prs: new Map(), prHistory: { loading: false, complete: false, skip: 0, error: null }, iterations: [], sprintId: null, planningLoaded: false, selection: new Set() });
+    this.set({ phase: 'welcome', meta: null, items: new Map(), histories: new Map(), prs: new Map(), prHistory: { loading: false, complete: false, skip: 0, error: null }, prRange: { ...NO_RANGE }, iterations: [], sprintId: null, planningLoaded: false, selection: new Set() });
     this.touch();
   }
 
@@ -246,7 +262,7 @@ export class Store {
         items: new Map(),
         histories,
         prs: new Map(),
-        prHistory: { loading: false, complete: false, skip: 0, error: null },
+        prHistory: { loading: false, complete: false, skip: 0, error: null }, prRange: { ...NO_RANGE },
         capacities: {},
         teamDaysOff: {},
         planningLoaded: false,
@@ -582,6 +598,48 @@ export class Store {
       .sort((a, b) => (a.created < b.created ? 1 : -1));
     this.allPrCache = { version: this.dataVersion, list };
     return list;
+  }
+
+  /**
+   * Loads the pull requests created from `from` to `to` (both included, local
+   * days, YYYY-MM-DD), with no sprint or people filter, and remembers the dates.
+   * Progress and problems go to state.prRange.
+   * @param {string} from first day
+   * @param {string} to last day
+   */
+  async loadPrRange(from, to) {
+    const error = prRangeError(from, to);
+    if (error || !this.client) {
+      this.set({ prRange: { ...NO_RANGE, from, to, error: error || 'Not connected.', invalid: Boolean(error) } });
+      this.touch();
+      return;
+    }
+    this.setUi({ prFrom: from, prTo: to });
+    const client = this.client;
+    const token = (this.prRangeToken = (this.prRangeToken || 0) + 1);
+    this.set({ prRange: { from, to, loading: true, complete: false, error: null } });
+    this.touch();
+    try {
+      // Local midnight at the start of `from` up to local midnight after `to`.
+      const r = await client.pullRequestsCreatedBetween(parseYmd(from).toISOString(), parseYmd(addDays(to, 1)).toISOString());
+      if (token !== this.prRangeToken || client !== this.client) return; // other dates chosen, or reconnected
+      const prs = new Map(this.state.prs);
+      for (const raw of r.prs) prs.set(raw.pullRequestId, normalizePr(raw, client.orgUrl));
+      this.set({ prs, prRange: { from, to, loading: false, complete: r.complete, error: null } });
+    } catch (e) {
+      if (token !== this.prRangeToken) return;
+      this.set({ prRange: { from, to, loading: false, complete: false, error: e.message || String(e) } });
+    }
+    this.touch();
+  }
+
+  /** Loaded pull requests created from `from` to `to` (local days, both included), newest first. */
+  rangePrs(from, to) {
+    if (prRangeError(from, to)) return [];
+    return this.allTimePrs().filter((pr) => {
+      const day = localDay(pr.created);
+      return day >= from && day <= to;
+    });
   }
 
   async loadCapacity(token = this.loadToken) {

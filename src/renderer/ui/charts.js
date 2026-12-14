@@ -91,10 +91,10 @@ export function Burndown({ burndown, now, projected }) {
  * split into up to three parts.
  * rows: [{ user } or { label, icon }, plus parts: [n, n, n] and total]; series: [{ label, color }]
  */
-export function SplitBars({ rows, series, unit = '', onPick, active = null }) {
+export function SplitBars({ rows, series, unit = '', onPick, active = null, empty = 'Nothing to show for this sprint yet.' }) {
   const [tip, setTip] = useState(null);
   const max = Math.max(1, ...rows.map((r) => r.total));
-  if (!rows.length) return html`<p class="muted">Nothing to show for this sprint yet.</p>`;
+  if (!rows.length) return html`<p class="muted">${empty}</p>`;
   const nameOf = (r) => (r.user ? r.user.name : r.label);
   const keyOf = (r) => (r.user ? r.user.uniqueName : r.label);
   return html`

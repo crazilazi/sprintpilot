@@ -12,7 +12,7 @@ nothing to migrate and nothing for the rest of the team to install.
 | One board for PBIs, tasks, bugs and custom types (Research) | **Board**: columns are To do / In progress / In review / Done, mapped to each type's own states |
 | Move one item or many in one go | Tick or Ctrl/Shift-click items, then drag to a column or to a sprint, or use the bar at the bottom. Open child tasks follow their parent. Every move has Undo. |
 | All sprints and the backlog on one screen | **Sprints**: drag between sprints the way a Jira backlog works |
-| Pull requests by person, repository, PBI, task, bug | **Pull requests**: who raised how many this sprint, merged / open / abandoned, reviews given; grouped by person, by repository or by work item. Counts only the people working in the selected sprint by default; one click shows everyone during the sprint, or **All**: every pull request since the project began, with no sprint or people filter. |
+| Pull requests by person, repository, PBI, task, bug | **Pull requests**: who raised how many this sprint, merged / open / abandoned, reviews given; grouped by person, by repository or by work item. Counts only the people working in the selected sprint by default; one click shows everyone during the sprint, every pull request created **between two dates**, or **All**: every pull request since the project began, with no sprint or people filter. |
 | Time logged per person, per day, per item | **Time**: timesheet grid, roll-up by work item, full entry list, CSV export |
 | Log time quickly | Press **T**, then one click on +30m / +1h / +2h, or type `1h 30m`. There is also a start/stop timer on every item. |
 | Know when the sprint is in danger, or fine | **Alerts** plus desktop notifications: burndown behind, blocked items, people over capacity, stale work, pull requests waiting for review, missing time logs, scope added mid-sprint. Good news is listed too. |
@@ -146,7 +146,10 @@ items always counts, whoever raised it. On the Pull requests view,
 "Everyone during the sprint" shows the rest for the same dates, and "All,
 since the beginning" drops the sprint as well and loads every pull request
 in the project (newest first, 5,000 at a time on very large projects).
-Alerts stay limited to the sprint's people whichever is chosen.
+"Between dates" shows every pull request created in the project from one
+day to another, both days included, with no sprint or people filter; the
+dates are remembered. Alerts stay limited to the sprint's people whichever
+is chosen.
 
 ## Keyboard
 

@@ -4,12 +4,14 @@
 // Three ways to look, chosen at the top of the screen:
 //   - people working in the selected sprint (the default; see Store.sprintPeople)
 //   - everyone in the project during the sprint's dates
+//   - between two dates: every pull request created in that range, no sprint or people filter
 //   - all: every pull request since the project began, no sprint or people filter
 import { html, useState, useEffect } from '../vendor/preact-htm.js';
-import { fmtDay, localDay, ageLabel, plural } from '../core/util.js';
+import { fmtDay, localDay, ageLabel, plural, addDays } from '../core/util.js';
 import { Icon, Avatar, TypeMark, StatePill, Empty } from '../ui/common.js';
 import { SplitBars } from '../ui/charts.js';
 import { prLeaderboard, prByRepo, PR_SERIES } from './Overview.js';
+import { prRangeError } from '../core/store.js';
 
 const STATUS_LABEL = { completed: 'Merged', active: 'Open', abandoned: 'Abandoned' };
 const WHO_COUNTS = 'Anyone who owns an item in this sprint, has logged time on one, or has capacity set for it. A pull request linked to one of the sprint’s items always counts, whoever raised it.';
@@ -67,16 +69,27 @@ export function PullRequests({ store }) {
   const [status, setStatus] = useState('all');
   const [more, setMore] = useState({ sig: '', n: PAGE });
   const [flipped, setFlipped] = useState({ sig: '', keys: new Set() });
-  const scope = ['project', 'all'].includes(settings.ui.prScope) ? settings.ui.prScope : 'sprint';
+  const scope = ['project', 'range', 'all'].includes(settings.ui.prScope) ? settings.ui.prScope : 'sprint';
   const all = scope === 'all';
+  const range = scope === 'range';
+  // Both modes list the whole project, possibly thousands of rows: charts show the top few and groups start closed.
+  const wide = all || range;
+  const now = store.now();
+  const today = localDay(now);
+  // The dates last chosen, else the current sprint's start (or the last 30 days) up to today.
+  const from = settings.ui.prFrom || v.sprint?.start || addDays(today, -30);
+  const to = settings.ui.prTo || today;
+  const prRange = store.state.prRange;
   useEffect(() => {
     if (all) store.loadAllPrs();
   }, [all, store.client]);
-  const now = store.now();
+  useEffect(() => {
+    if (range) store.loadPrRange(from, to);
+  }, [range, from, to, store.client]);
   if (!v.sprint) return html`<${Empty} title="No sprint selected">Pick a sprint at the top.<//>`;
 
   // ---- which pull requests --------------------------------------------------------
-  const prs = all ? store.allTimePrs() : scope === 'sprint' ? v.prs : v.allPrs;
+  const prs = all ? store.allTimePrs() : range ? store.rangePrs(from, to) : scope === 'sprint' ? v.prs : v.allPrs;
   const outside = v.allPrs.length - v.prs.length;
   const setScope = (next) => {
     if (next === scope) return;
@@ -84,7 +97,10 @@ export function PullRequests({ store }) {
     setRepo(null);
     store.setUi({ prScope: next });
   };
-  const thisYear = localDay(now).slice(0, 4);
+  const thisYear = today.slice(0, 4);
+  const rangeBad = range && Boolean(prRangeError(from, to));
+  const rangeLabel = rangeBad ? 'no valid dates chosen' : `${fmtDay(from, { year: true })} to ${fmtDay(to, { year: true })}`;
+  const emptyChart = range ? (rangeBad ? 'Choose a start date on or before the end date.' : 'No pull requests were created in these dates.') : all ? 'No pull requests loaded yet.' : undefined;
 
   const created = prs.filter((p) => p.inWindow);
   const merged = created.filter((p) => p.status === 'completed');
@@ -109,10 +125,10 @@ export function PullRequests({ store }) {
 
   // ---- the list, its filters, and how much of it is drawn ---------------------------
   const list = prs.filter((p) => (!person || p.author?.uniqueName === person.uniqueName) && (!repo || p.repo === repo) && (status === 'all' || p.status === status));
-  const sig = [scope, tab, person?.uniqueName, repo, status].join('|');
+  const sig = [scope, from, to, tab, person?.uniqueName, repo, status].join('|');
   const limit = more.sig === sig ? more.n : PAGE;
-  // Groups start open for a sprint (a handful of rows) and closed for "All" (possibly thousands).
-  const openByDefault = !all;
+  // Groups start open for a sprint (a handful of rows) and closed for dates or "All" (possibly thousands).
+  const openByDefault = !wide;
   const flips = flipped.sig === sig ? flipped.keys : new Set();
   const isOpen = (key) => flips.has(key) !== openByDefault;
   const flip = (key) => {
@@ -180,7 +196,7 @@ export function PullRequests({ store }) {
   };
 
   const chartRows = chart === 'person' ? leaders : repos;
-  const shownRows = all ? chartRows.slice(0, TOP) : chartRows;
+  const shownRows = wide ? chartRows.slice(0, TOP) : chartRows;
 
   return html`
     <div class="scroll pad" style="padding-top:12px">
@@ -188,8 +204,17 @@ export function PullRequests({ store }) {
         <span class="soft">Pull requests from</span>
         <button class=${`chip${scope === 'sprint' ? ' on' : ''}`} aria-pressed=${scope === 'sprint'} title=${WHO_COUNTS} onClick=${() => setScope('sprint')}><${Icon} name="user" size=${13} />People working in ${v.sprint.name} (${v.people.size})</button>
         <button class=${`chip${scope === 'project' ? ' on' : ''}`} aria-pressed=${scope === 'project'} title="Every pull request raised in the project during the sprint's dates" onClick=${() => setScope('project')}>Everyone during ${v.sprint.name}</button>
+        <button class=${`chip${range ? ' on' : ''}`} aria-pressed=${range} title="Every pull request created in the project between two dates. No sprint or people filter." onClick=${() => setScope('range')}><${Icon} name="clock" size=${13} />Between dates</button>
         <button class=${`chip${all ? ' on' : ''}`} aria-pressed=${all} title="Every pull request in the project since it began. No sprint, date or people filter." onClick=${() => setScope('all')}>All, since the beginning</button>
-        ${all ? html`
+        ${range ? html`
+          <label class="row" style="gap:4px"><span class="soft">from</span><input class="input" style="height:26px;width:140px;font-size:12px" type="date" aria-label="Created on or after" value=${from} max=${to} onChange=${(e) => e.target.value && store.setUi({ prFrom: e.target.value })} /></label>
+          <label class="row" style="gap:4px"><span class="soft">to</span><input class="input" style="height:26px;width:140px;font-size:12px" type="date" aria-label="Created on or before" value=${to} min=${from} onChange=${(e) => e.target.value && store.setUi({ prTo: e.target.value })} /></label>
+          <span class=${prRange.error ? 'note error' : 'muted'} style=${prRange.error ? 'padding:4px 9px' : 'font-size:12px'} role=${prRange.error ? 'alert' : 'status'}>${prRange.error ? prRange.error
+            : prRange.loading ? 'Loading pull requests created in these dates.'
+            : prRange.complete ? `${plural(prs.length, 'pull request')} created ${rangeLabel}, both days included. No sprint or people filter.`
+            : `Showing ${num(prs.length)}: the list was cut short. Choose fewer days to see them all.`}</span>
+          ${!prRange.loading && prRange.error && !prRange.invalid ? html`<button class="btn small" onClick=${() => store.loadPrRange(from, to)}>Try again</button>` : null}`
+        : all ? html`
           <span class="muted" style="font-size:12px">${prHistory.loading ? `Loading every pull request in the project, ${num(prHistory.skip)} so far.`
             : prHistory.error ? `Stopped after ${num(prs.length)}: ${prHistory.error}`
             : prHistory.complete ? `${num(prs.length)} pull requests${since ? ` since ${since}` : ''}. No sprint or people filter.`
@@ -202,14 +227,16 @@ export function PullRequests({ store }) {
       </div>
 
       <div class="tiles">
-        ${all
+        ${range
+          ? html`<div class="tile"><span class="label">Created in these dates</span><div class="value">${num(created.length)}</div><div class="sub">${rangeLabel}</div></div>`
+          : all
           ? html`<div class="tile"><span class="label">All pull requests</span><div class="value">${num(created.length)}</div><div class="sub">${since ? `since ${since}` : ' '}</div></div>`
           : html`<div class="tile"><span class="label">Created this sprint</span><div class="value">${created.length}</div><div class="sub">by ${plural(leaders.length, 'person', 'people')} in ${plural(repos.length, 'repository', 'repositories')}</div></div>`}
         <div class="tile"><span class="label">Merged</span><div class="value">${num(merged.length)}</div><div class="sub">${created.length ? `${Math.round((merged.length / created.length) * 100)}% of ${all ? 'all' : 'those created'}` : ' '}</div></div>
         <div class="tile"><span class="label">Open now</span><div class="value">${num(open.length)}</div><div class="sub">${open.filter((p) => p.approvals === 0).length} without an approval</div></div>
         <div class="tile"><span class="label">Abandoned</span><div class="value">${num(abandoned.length)}</div><div class="sub"> </div></div>
         <div class="tile"><span class="label">Typical time to merge</span><div class="value">${med == null ? '–' : ageLabel(med)}</div><div class="sub">median of merged</div></div>
-        ${all
+        ${wide
           ? html`<div class="tile"><span class="label">People</span><div class="value">${leaders.length}</div><div class="sub">in ${plural(repos.length, 'repository', 'repositories')}</div></div>`
           : html`<div class="tile"><span class="label">Without a sprint item</span><div class="value">${unlinked.length}</div><div class="sub">not linked to work in this sprint</div></div>`}
       </div>
@@ -217,7 +244,7 @@ export function PullRequests({ store }) {
       <div class="grid" style="grid-template-columns:minmax(0,3fr) minmax(0,2fr);margin-top:12px;align-items:start">
         <div class="panel">
           <header>
-            <h2>Pull requests created</h2><p>${all ? 'since the project began' : v.sprint.name}</p><span class="grow"></span>
+            <h2>Pull requests created</h2><p>${all ? 'since the project began' : range ? rangeLabel : v.sprint.name}</p><span class="grow"></span>
             <div class="row" style="gap:5px" role="group" aria-label="Split the chart by">
               <button class=${`chip${chart === 'person' ? ' on' : ''}`} aria-pressed=${chart === 'person'} onClick=${() => setChart('person')}>By person</button>
               <button class=${`chip${chart === 'repo' ? ' on' : ''}`} aria-pressed=${chart === 'repo'} onClick=${() => setChart('repo')}>By repository</button>
@@ -225,17 +252,17 @@ export function PullRequests({ store }) {
           </header>
           <div class="body">
             ${chart === 'person'
-              ? html`<${SplitBars} rows=${shownRows} series=${PR_SERIES} active=${person?.uniqueName} onPick=${(r) => { setPerson(person?.uniqueName === r.user.uniqueName ? null : r.user); setTab('all'); }} />`
-              : html`<${SplitBars} rows=${shownRows} series=${PR_SERIES} active=${repo} onPick=${(r) => { setRepo(repo === r.label ? null : r.label); setTab('all'); }} />`}
+              ? html`<${SplitBars} rows=${shownRows} series=${PR_SERIES} empty=${emptyChart} active=${person?.uniqueName} onPick=${(r) => { setPerson(person?.uniqueName === r.user.uniqueName ? null : r.user); setTab('all'); }} />`
+              : html`<${SplitBars} rows=${shownRows} series=${PR_SERIES} empty=${emptyChart} active=${repo} onPick=${(r) => { setRepo(repo === r.label ? null : r.label); setTab('all'); }} />`}
             <p class="muted" style="margin-top:10px;font-size:12px">${chartRows.length > shownRows.length ? `The top ${shownRows.length} of ${chartRows.length}. The tabs below list everyone. ` : ''}Click a name to filter the list below.</p>
           </div>
         </div>
         <div class="panel">
-          <header><h2>Reviews given</h2><p>${all ? 'on all pull requests' : 'on pull requests created this sprint'}</p></header>
+          <header><h2>Reviews given</h2><p>${all ? 'on all pull requests' : range ? (rangeBad ? rangeLabel : `on pull requests created ${rangeLabel}`) : 'on pull requests created this sprint'}</p></header>
           <div class="body" style="padding-top:4px">
             ${reviewRows.length ? html`<table class="table"><thead><tr><th>Reviewer</th><th class="r">Approved</th><th class="r">Asked for changes</th><th class="r">Still to review</th></tr></thead><tbody>
-              ${reviewRows.slice(0, all ? TOP : reviewRows.length).map((r) => html`<tr key=${r.user.uniqueName}><td><div class="row" style="gap:6px"><${Avatar} user=${r.user} size=${20} />${r.user.name}</div></td><td class="r">${num(r.approved)}</td><td class="r">${r.changes || ''}</td><td class="r">${r.pending || ''}</td></tr>`)}
-            </tbody></table>${all && reviewRows.length > TOP ? html`<p class="muted" style="font-size:12px;padding:6px 10px 0">The top ${TOP} of ${reviewRows.length} reviewers.</p>` : null}` : html`<p class="muted">No reviews yet.</p>`}
+              ${reviewRows.slice(0, wide ? TOP : reviewRows.length).map((r) => html`<tr key=${r.user.uniqueName}><td><div class="row" style="gap:6px"><${Avatar} user=${r.user} size=${20} />${r.user.name}</div></td><td class="r">${num(r.approved)}</td><td class="r">${r.changes || ''}</td><td class="r">${r.pending || ''}</td></tr>`)}
+            </tbody></table>${wide && reviewRows.length > TOP ? html`<p class="muted" style="font-size:12px;padding:6px 10px 0">The top ${TOP} of ${reviewRows.length} reviewers.</p>` : null}` : html`<p class="muted">No reviews yet.</p>`}
           </div>
         </div>
       </div>
@@ -250,14 +277,14 @@ export function PullRequests({ store }) {
             ${[['all', 'All'], ['active', 'Open'], ['completed', 'Merged'], ['abandoned', 'Abandoned']].map(([k, label]) => html`<button key=${k} class=${`chip${status === k ? ' on' : ''}`} aria-pressed=${status === k} onClick=${() => setStatus(k)}>${label}</button>`)}
           </div>
         </div>
-        ${!list.length ? html`<p class="muted" style="padding:24px;text-align:center">${loading.prs || prHistory.loading ? 'Loading pull requests.' : scope === 'sprint' && outside && !person && !repo && status === 'all' ? 'Nobody working in this sprint has raised a pull request yet. Choose "Everyone" or "All" at the top to see the rest.' : 'No pull requests match.'}</p>` : tab === 'all' ? html`
+        ${!list.length ? html`<p class="muted" style="padding:24px;text-align:center">${loading.prs || prHistory.loading || (range && prRange.loading) ? 'Loading pull requests.' : scope === 'sprint' && outside && !person && !repo && status === 'all' ? 'Nobody working in this sprint has raised a pull request yet. Choose "Everyone" or "All" at the top to see the rest.' : 'No pull requests match.'}</p>` : tab === 'all' ? html`
           <table class="table">${head}<tbody>${list.slice(0, limit).map(row)}</tbody></table>
           ${list.length > limit ? html`<div class="row" style="justify-content:center;padding:12px"><span class="muted">Showing ${num(limit)} of ${num(list.length)}.</span><button class="btn small" onClick=${() => setMore({ sig, n: limit + PAGE * 2 })}>Show ${num(Math.min(PAGE * 2, list.length - limit))} more</button></div>` : null}` : tab === 'person' ? html`
           <table class="table">${head}${byPerson().map((g) => group(g.user?.uniqueName || '?', html`<${Avatar} user=${g.user} size=${22} /><b>${g.user?.name || 'Unknown'}</b>`, g.prs, '', () => { setPerson(g.user); setTab('all'); }))}</table>` : tab === 'repo' ? html`
           <table class="table">${head}${byRepo().map((g) => group(g.repo, html`<${Icon} name="repo" size=${17} /><b>${g.repo}</b>`, g.prs, `, by ${plural(new Set(g.prs.map((p) => p.author?.uniqueName)).size, 'person', 'people')}`, () => { setRepo(g.repo); setTab('all'); }))}</table>` : (() => {
           const { rows, loose } = byItem();
           return html`
-            ${all ? html`<p class="muted" style="padding:10px 12px 0;font-size:12px">Links to work items are known only for the sprints opened in this session, so this tab covers those.</p>` : null}
+            ${wide ? html`<p class="muted" style="padding:10px 12px 0;font-size:12px">Links to work items are known only for the sprints opened in this session, so this tab covers those.</p>` : null}
             <table class="table">${head}<tbody>
               ${rows.slice(0, limit * 2).map((r, i) => (r.kind === 'pr' ? html`<${PrRow} key=${`pr${r.pr.id}-${i}`} pr=${r.pr} store=${store} now=${now} thisYear=${thisYear} />` : html`
                 <tr key=${`${r.kind}${r.item.id}`} class="click" onClick=${() => store.openDialog({ type: 'item', id: r.item.id })}>
@@ -265,8 +292,8 @@ export function PullRequests({ store }) {
                     <div class="row"><${TypeMark} type=${r.item.type} meta=${meta} /><span class="idnum">${r.item.id}</span><span style=${{ fontWeight: r.kind === 'parent' ? 700 : 400 }} class="clip">${r.item.title}</span><${StatePill} item=${r.item} />${r.kind === 'parent' ? html`<span class="soft">${plural(r.total, 'pull request')}</span>` : null}<span class="grow"></span><${Avatar} user=${r.item.assignedTo} size=${20} /></div>
                   </td>
                 </tr>`))}
-              ${!all && loose.length ? html`<tr><td colspan="8" style="background:var(--sunken)"><b>Not linked to a work item in this sprint</b> <span class="soft">${plural(loose.length, 'pull request')}</span></td></tr>${loose.map(row)}` : null}
-              ${all && loose.length ? html`<tr><td colspan="8" class="muted" style="text-align:center">${num(loose.length)} more are not linked to a work item loaded here. They are on the other tabs.</td></tr>` : null}
+              ${!wide && loose.length ? html`<tr><td colspan="8" style="background:var(--sunken)"><b>Not linked to a work item in this sprint</b> <span class="soft">${plural(loose.length, 'pull request')}</span></td></tr>${loose.map(row)}` : null}
+              ${wide && loose.length ? html`<tr><td colspan="8" class="muted" style="text-align:center">${num(loose.length)} more are not linked to a work item loaded here. They are on the other tabs.</td></tr>` : null}
             </tbody></table>`;
         })()}
       </div>

@@ -382,3 +382,61 @@ test('a history too long to read in full is flagged, not silently cut', async ()
   const short = new AdoClient({ orgUrl: 'https://dev.azure.com/x', project: 'p', transport: async () => ({ status: 200, body: JSON.stringify({ value: [{ id: 1 }] }) }) });
   assert.deepEqual(await short.updates(7), { updates: [{ id: 1 }], complete: true });
 });
+
+test('pull requests created between two dates: the client keeps only that range, even when the server ignores it', async () => {
+  // Newest first, 2 per day from 20 Dec back to 1 Dec, like a server that ignores minTime and maxTime (API 7.0).
+  const all = [];
+  for (let d = 20; d >= 1; d--) for (const h of [15, 9]) all.push({ pullRequestId: d * 10 + h, creationDate: new Date(Date.UTC(2026, 11, d, h)).toISOString() });
+  const asked = [];
+  const client = new AdoClient({
+    orgUrl: 'https://dev.azure.com/x',
+    project: 'p',
+    apiVersion: '7.1',
+    transport: async ({ url }) => {
+      const q = new URL(url).searchParams;
+      asked.push(q);
+      const skip = Number(q.get('$skip'));
+      return { status: 200, body: JSON.stringify({ value: all.slice(skip, skip + Number(q.get('$top'))) }) };
+    },
+  });
+  const from = '2026-12-10T00:00:00.000Z';
+  const to = '2026-12-12T00:00:00.000Z';
+  const r = await client.pullRequestsCreatedBetween(from, to, { pageSize: 5 });
+  assert.equal(r.complete, true);
+  assert.deepEqual(r.prs.map((p) => p.creationDate.slice(0, 10)), ['2026-12-11', '2026-12-11', '2026-12-10', '2026-12-10']);
+  // It asks the server to filter too, and stops once a whole page is older than the range.
+  assert.equal(asked[0].get('searchCriteria.minTime'), from);
+  assert.equal(asked[0].get('searchCriteria.maxTime'), to);
+  assert.equal(asked[0].get('searchCriteria.queryTimeRangeType'), 'created');
+  assert.equal(asked[0].get('searchCriteria.status'), 'all');
+  assert.ok(asked.length < all.length / 5, `read ${asked.length} pages`);
+  // A cap stops a scan that would go on too long, and says so.
+  const capped = await client.pullRequestsCreatedBetween('2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z', { pageSize: 5, cap: 10 });
+  assert.equal(capped.complete, false);
+});
+
+test('the Pull requests view can show the ones created between two dates', async () => {
+  const { store } = await demoStore();
+  const { localDay } = await import('../src/renderer/core/util.js');
+  const days = store.demo.db.prs.map((p) => localDay(p.creationDate)).sort();
+  const from = days[Math.floor(days.length / 3)];
+  const to = days[Math.floor((days.length * 2) / 3)];
+  const expected = store.demo.db.prs.filter((p) => localDay(p.creationDate) >= from && localDay(p.creationDate) <= to).map((p) => p.pullRequestId).sort();
+  assert.ok(expected.length >= 5, `${expected.length} in ${from}..${to}`);
+
+  await store.loadPrRange(from, to);
+  assert.deepEqual(store.state.prRange, { from, to, loading: false, complete: true, error: null });
+  const list = store.rangePrs(from, to);
+  assert.deepEqual(list.map((p) => p.id).sort(), expected);
+  assert.ok(list.every((p, i) => i === 0 || list[i - 1].created >= p.created), 'newest first');
+  assert.ok(list.every((p) => p.inWindow && p.inSprintTeam), 'no sprint or people filter');
+  assert.deepEqual([store.state.settings.ui.prFrom, store.state.settings.ui.prTo], [from, to], 'remembered');
+
+  // A backwards or malformed range is refused without asking Azure DevOps.
+  const before = store.state.prs.size;
+  await store.loadPrRange(to, from);
+  assert.match(store.state.prRange.error, /on or before/);
+  await store.loadPrRange('2026-13-01', to);
+  assert.match(store.state.prRange.error, /date/);
+  assert.equal(store.state.prs.size, before);
+});
