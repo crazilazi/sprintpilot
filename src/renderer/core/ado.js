@@ -239,6 +239,41 @@ export class AdoClient {
   }
 
   /**
+   * Pull requests in the project created in [fromIso, toIso), newest first.
+   *
+   * The server is asked to filter by creation date (searchCriteria.minTime /
+   * maxTime, documented from API 7.1). Earlier versions may ignore that, so the
+   * range is also applied here: pages newer than the range are skipped, and the
+   * scan stops at the first page that is entirely older than it.
+   *
+   * @param {string} fromIso start, inclusive (ISO date-time)
+   * @param {string} toIso end, exclusive (ISO date-time)
+   * @param {{pageSize?: number, cap?: number}} [opts] cap bounds how many pull requests are scanned
+   * @returns {Promise<{prs: object[], complete: boolean}>} complete is false when the cap was reached
+   */
+  async pullRequestsCreatedBetween(fromIso, toIso, { pageSize = 100, cap = 10000 } = {}) {
+    const fromMs = new Date(fromIso).getTime();
+    const toMs = new Date(toIso).getTime();
+    const prs = [];
+    for (let skip = 0; skip < cap; ) {
+      const d = await this.get('project', '/_apis/git/pullrequests', {
+        'searchCriteria.status': 'all',
+        'searchCriteria.minTime': fromIso,
+        'searchCriteria.maxTime': toIso,
+        'searchCriteria.queryTimeRangeType': 'created',
+        $top: pageSize,
+        $skip: skip,
+      });
+      const page = d?.value || [];
+      const created = (p) => new Date(p.creationDate).getTime();
+      prs.push(...page.filter((p) => created(p) >= fromMs && created(p) < toMs));
+      if (page.length < pageSize || page.every((p) => created(p) < fromMs)) return { prs, complete: true };
+      skip += page.length;
+    }
+    return { prs, complete: false };
+  }
+
+  /**
    * One page of every pull request in the project, newest first, with no date limit.
    * The server may return fewer than `top`; an empty page means there are no more.
    */
