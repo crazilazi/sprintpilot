@@ -35,6 +35,8 @@ export function TimeView({ store }) {
   const loggedToday = round2(sum(entries.filter((e) => e.day === today), (e) => e.hours));
   const loggedLast = round2(sum(entries.filter((e) => e.day === lastDay), (e) => e.hours));
   const missing = v.health?.metrics?.missingLogs;
+  // Items whose update history was too long to read in full: their newest time entries are missing.
+  const cutShort = v.items.filter((i) => store.state.histories.get(i.id)?.complete === false).map((i) => i.id);
 
   const openEntries = (user, day) => {
     setWho(user?.uniqueName || '');
@@ -92,6 +94,7 @@ export function TimeView({ store }) {
             <button class="btn small" disabled=${!entries.length} onClick=${exportCsv}><${Icon} name="download" size=${14} />Export CSV</button>
           </div>
         </div>
+        ${cutShort.length ? html`<p class="note warn" role="status" style="margin:8px">The history of ${cutShort.map((id) => `#${id}`).join(', ')} is too long to read in full, so time logged on ${cutShort.length === 1 ? 'it' : 'them'} recently may be missing here. Azure DevOps still has it.</p>` : null}
 
         ${tab === 'sheet' ? (rows.length ? html`
           <div style="overflow-x:auto">

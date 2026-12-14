@@ -94,7 +94,7 @@ export function ConnectForm({ store, onDone }) {
       </div>
       ${auth === 'pat' && fromEnv ? html`
         <p class="note wide">Using the access token from the SPRINTPILOT_PAT or AZURE_DEVOPS_EXT_PAT environment variable. Nothing is saved by this app.</p>` : auth === 'pat' ? html`
-        <label class="field wide"><span>Personal access token${s.tokenSource === 'saved' ? ' (one is saved; leave empty to keep it)' : s.tokenSource === 'memory' ? ' (one is in use until SprintPilot is closed)' : ''}</span>
+        <label class="field wide"><span>Personal access token${s.tokenForOtherOrg ? ' (the saved one is for another organization URL; paste one for this organization)' : s.tokenSource === 'saved' ? ' (one is saved; leave empty to keep it)' : s.tokenSource === 'memory' ? ' (one is in use until SprintPilot is closed)' : ''}</span>
           <input class="input" type="password" autocomplete="off" placeholder=${s.hasPat ? 'Token in use' : 'Paste the token'} value=${pat} onInput=${(e) => setPat(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && check()} />
           <span class="muted">Scopes needed: Work Items (read and write), Code (read), Project and Team (read). Create it for this organization only. ${s.tokenSource === 'memory' ? 'It is' : 'It is kept encrypted on this computer,'} never shown to these screens, and sent only to your organization URL.
             ${url ? html` <button class="linkish" style="color:var(--info-ink)" onClick=${() => store.bridge.openExternal(`${url}/_usersSettings/tokens`)}>Open the token page</button>` : null}</span>

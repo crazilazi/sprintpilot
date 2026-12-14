@@ -35,6 +35,17 @@ function mergeSettings(base, patch) {
 
 let toastSeq = 1;
 
+/** Names people know for the fields the app writes, for messages. */
+const FIELD_LABEL = { title: 'Title', state: 'State', assignedTo: 'Assigned to', iterationPath: 'Sprint', remaining: 'Remaining Work', completed: 'Completed Work', original: 'Original Estimate', tags: 'Tags', history: 'Discussion' };
+
+/** A comparable form of an app field value: people by account, tags as a list. */
+function fieldKey(v) {
+  if (v == null || v === '') return '';
+  if (Array.isArray(v)) return v.join(';');
+  if (typeof v === 'object') return String(v.uniqueName || v.name || '').toLowerCase();
+  return String(v);
+}
+
 export class Store {
   constructor(bridge, { now = () => Date.now(), demoLatency } = {}) {
     this.bridge = bridge;
@@ -466,11 +477,12 @@ export class Store {
     const opts = this.historyOptions();
     await pool(stale, 6, async (it) => {
       try {
-        const updates = await this.client.updates(it.id);
+        const { updates, complete } = await this.client.updates(it.id);
         if (token !== this.loadToken && !onlyIds) return;
         const parsed = parseUpdates(it.id, updates, opts);
         const histories = new Map(this.state.histories);
-        histories.set(it.id, { rev: it.rev, ...parsed });
+        // An incomplete history misses the newest updates; the Time view lists these items.
+        histories.set(it.id, { rev: it.rev, complete, ...parsed });
         this.state.histories = histories;
       } catch {
         /* one item's history failing should not stop the rest */
@@ -672,7 +684,7 @@ export class Store {
       }
       return out;
     };
-    const results = await pool(changes, 6, (c) => this.client.updateWorkItem(c.id, toAdo(c.fields)));
+    const results = await pool(changes, 6, (c) => this.sendChange(c.id, toAdo(c.fields), before.get(c.id)));
     const next = new Map(this.state.items);
     const okChanges = [];
     const errors = [];
@@ -684,7 +696,8 @@ export class Store {
       } else if (r.ok) {
         okChanges.push(c);
       } else {
-        next.set(c.id, before.get(c.id).item);
+        // Show what Azure DevOps has now when it was read during the attempt, else what was shown before.
+        next.set(c.id, r.error?.fresh || before.get(c.id).item);
         errors.push({ id: c.id, message: r.error?.message || 'Update failed' });
       }
     });
@@ -702,6 +715,41 @@ export class Store {
       this.toast(`${errors.length === 1 ? `#${first.id} was not updated` : `${errors.length} items were not updated`}: ${first.message}`, { kind: 'error', ttl: 10000 });
     }
     return { ok: okChanges.length, failed: errors.length, errors };
+  }
+
+  /**
+   * Sends one item's change only if nobody else changed the same fields since
+   * this app read it. The write carries the revision this app saw, so Azure
+   * DevOps refuses it if the item changed in the meantime. The item is then read
+   * again: if the other change touched different fields, the write is repeated
+   * on the new revision; if it touched the same fields, theirs is kept.
+   * @param {number} id work item id
+   * @param {object} adoFields fields by Azure DevOps reference name
+   * @param {{item: object, snap: object}} seen the item as shown, and the values of the changed fields
+   * @returns {Promise<object>} the updated work item
+   * @throws {Error} with `fresh` set to the current item when someone else changed the same fields
+   */
+  async sendChange(id, adoFields, seen) {
+    try {
+      return await this.client.updateWorkItem(id, adoFields, seen.item.rev);
+    } catch (e) {
+      // Azure DevOps does not document the status of a failed revision test, so
+      // read the item instead of trusting a status code: a newer revision means a conflict.
+      let raw = null;
+      try {
+        [raw] = await this.client.workItems([id]);
+      } catch {
+        /* the original error is the useful one */
+      }
+      if (!raw) throw e;
+      const fresh = this.normalize(raw);
+      if (fresh.rev === seen.item.rev) throw e;
+      const theirs = Object.keys(seen.snap).filter((k) => fieldKey(fresh[k]) !== fieldKey(seen.snap[k]));
+      if (theirs.length) {
+        throw Object.assign(new Error(`it was changed by someone else (${theirs.map((k) => FIELD_LABEL[k] || k).join(', ')}). Their change was kept and is shown now.`), { fresh });
+      }
+      return this.client.updateWorkItem(id, adoFields, fresh.rev);
+    }
   }
 
   /** Children that should travel with a parent when it changes sprint. */

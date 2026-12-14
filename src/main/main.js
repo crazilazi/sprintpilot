@@ -7,10 +7,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { createBackend } = require('./backend.js');
+const { APP_ORIGIN, isAppUrl, appFilePath } = require('./guards.js');
 
 const APP_ID = 'com.sprintpilot.desktop';
 const RENDERER_DIR = path.join(__dirname, '..', 'renderer');
-const APP_ORIGIN = 'app://sprintpilot';
 
 if (process.env.SPRINTPILOT_USER_DATA) app.setPath('userData', process.env.SPRINTPILOT_USER_DATA);
 app.setAppUserModelId(APP_ID);
@@ -39,9 +39,7 @@ const secret = {
 };
 
 function trusted(event) {
-  // Custom schemes report a "null" origin, so compare the address itself.
-  const url = event.senderFrame?.url || '';
-  return url === APP_ORIGIN || url.startsWith(`${APP_ORIGIN}/`);
+  return isAppUrl(event.senderFrame?.url);
 }
 
 function handle(channel, fn) {
@@ -92,11 +90,8 @@ function registerIpc() {
 
 function serveApp() {
   protocol.handle('app', (request) => {
-    const url = new URL(request.url);
-    let rel = decodeURIComponent(url.pathname);
-    if (rel === '/' || rel === '') rel = '/index.html';
-    const file = path.normalize(path.join(RENDERER_DIR, rel));
-    if (!file.startsWith(RENDERER_DIR + path.sep)) return new Response('Not found', { status: 404 });
+    const file = appFilePath(RENDERER_DIR, request.url);
+    if (!file) return new Response('Not found', { status: 404 });
     return net.fetch(pathToFileURL(file).toString());
   });
 }
